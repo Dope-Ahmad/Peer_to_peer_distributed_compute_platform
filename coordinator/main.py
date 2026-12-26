@@ -9,6 +9,7 @@ from coordinator.fault_detector import run_fault_detector
 import logging
 logging.basicConfig(level=logging.INFO)
 from coordinator.scheduler import run_scheduler
+from typing import Literal
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -48,6 +49,50 @@ class WorkerRegister(BaseModel):
     cpu_cores: int
     memory_limit: int
 
+class JobResult(BaseModel):
+    worker_id: UUID
+    status: Literal["completed", "failed"]
+    output: dict | None = None
+    error: str | None = None
+
+
+@app.post("/jobs/{job_id}/result")
+async def submit_job_result(job_id: UUID, result: JobResult):
+    async with database.get_pool().acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+            """
+            UPDATE jobs
+            SET status = $1,
+                result = $2,
+                error = $3,
+                completed_at = NOW()
+            WHERE id = $4
+                AND worker_id = $5
+                AND status IN ('dispatched', 'running')
+            RETURNING id, status, completed_at
+            """,
+                result.status,
+                json.dumps(result.output) if result.output is not None else None,
+                result.error,
+                job_id,
+                result.worker_id,
+            )
+            if row is None:
+                raise HTTPException(
+                status_code=409,
+                detail= "Job is not awaiting a result from this worker",
+                )
+            await conn.execute(
+                """
+                UPDATE workers
+                SET status = 'idle'
+                WHERE id = $1 AND status = 'busy'
+                """,
+                result.worker_id,
+            )
+    return {"job_id": str(row["id"]), "status": row["status"], "completed_at": row["completed_at"]}
+
 @app.get("/")
 def root():
     return {"status": "coordinator running"}
@@ -77,7 +122,7 @@ async def get_job_status(job_id: UUID):
     async with database.get_pool().acquire() as conn:
         row = await conn.fetchrow(
         """
-        SELECT id, status, worker_id, retry_count, submitted_at, started_at, completed_at
+        SELECT id, status, worker_id, retry_count, submitted_at, started_at, completed_at, result, error
         FROM jobs
         WHERE id = $1
         """,

@@ -82,3 +82,34 @@ async def test_job_fails_when_retries_exhausted(clean_db):
 
     status = await clean_db.fetchval("SELECT status FROM jobs")
     assert status == "failed"
+
+from coordinator.fault_detector import _check_for_timed_out_jobs
+
+async def test_timed_out_job_requeued_though_worker_is_healthy(clean_db):
+    worker_id = await clean_db.fetchval(
+    """
+    INSERT INTO workers (hostname, ip_address, port, cpu_cores,
+                         memory_mb, status, last_seen)
+    VALUES ('slow', '127.0.0.1', 8001, 4, 8192, 'busy', NOW())
+    RETURNING id
+    """)
+
+    await clean_db.execute(
+    """
+    INSERT INTO jobs (code, status, worker_id, timeout_secs, started_at)
+    VALUES ('stuck', 'running', $1, 300, NOW() - INTERVAL '400 seconds')
+    """, worker_id)
+    await _check_for_dead_workers()
+    assert await clean_db.fetchval("SELECT status FROM jobs") == "running"
+
+    # the timeout sweep can
+    await _check_for_timed_out_jobs()
+
+    job = await clean_db.fetchrow(
+        "SELECT status, worker_id, retry_count FROM jobs")
+    assert job["status"] == "queued"
+    assert job["worker_id"] is None
+    assert job["retry_count"] == 1
+
+    assert await clean_db.fetchval(
+        "SELECT status FROM workers") == "idle"

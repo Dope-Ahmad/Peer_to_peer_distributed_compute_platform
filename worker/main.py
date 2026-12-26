@@ -7,10 +7,13 @@ from worker import config
 from fastapi import FastAPI
 from pydantic import BaseModel
 
+
+
 logger = logging.getLogger(__name__)
 
 worker_id: str | None = None
-
+import logging
+logging.basicConfig(level=logging.INFO)
 async def register_with_coordinator() -> str:
 
     cpu_cores = psutil.cpu_count(logical=True)
@@ -76,8 +79,35 @@ async def execute_job(payload: JobPayload):
 
 async def _run_job(payload: JobPayload):
     logger.info(f"Executing job: {payload.job_id}")
-    await asyncio.sleep(1)
-    logger.info(f"Finished job: {payload.job_id}")
+    try:
+        await asyncio.sleep(1)
+        output = {"stdout": f"stub output for {payload.job_id}"}
+        await _report_result(payload.job_id, "completed", output = output)
+    except Exception as e:
+        logger.exception(f"Job {payload.job_id} failed")
+        await _report_result(payload.job_id, "failed", error = str(e))
+
+async def _report_result(job_id, status, output= None, error = None):
+    url = f"{config.COORDINATOR_URL}/jobs/{job_id}/result"
+    body ={"worker_id": worker_id, "status": status, "output": output, "error": error}
+    for x in range(1,6):
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.post(url, json=body)
+                response.raise_for_status()
+            logger.info(f"Reported {status} for job {job_id}")
+            return
+        except httpx.HTTPStatusError as err:
+            if 400 <= err.response.status_code < 500:
+                logger.error(f"Coordinator rejected result: {err.response.status_code}")
+                logger.error(f"Coordinator rejected result: {err.response.status_code} {err.response.text}")
+                return
+        except httpx.HTTPError as err:
+            logger.warning(f"Attempt {x} failed: {err}")
+        await asyncio.sleep(2**x)
+    logger.error(f"Gave up reporting result for job {job_id}")
+
+
 
 @app.get("/health")
 async def get_health():

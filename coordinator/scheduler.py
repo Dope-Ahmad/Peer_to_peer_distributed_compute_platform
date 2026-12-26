@@ -58,7 +58,9 @@ async def _schedule_pending_job():
                 """
                 UPDATE jobs
                 SET status = 'dispatched',
-                    worker_id = $1
+                    worker_id = $1,
+                    started_at = NOW()
+                    
                 WHERE id = $2
                 """,
                 worker['id'],
@@ -103,6 +105,7 @@ async def _reque_after_failed_dispach(job_id, worker_id):
             UPDATE jobs
             SET status = 'queued',
                 worker_id = NULL,
+                started_at = NULL,
                 retry_count = retry_count + 1
             WHERE id = $1 AND status = 'dispatched' AND retry_count < max_retries
             """,
