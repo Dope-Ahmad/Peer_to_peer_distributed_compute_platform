@@ -45,7 +45,7 @@ async def heartbeat_loop():
                 response.raise_for_status()
             except httpx.HTTPError as err:
                 logger.warning(f"Heartbeat failed ({err}); retrying in 5s")
-            await asyncio.sleep(config.HEARBEAT_INTERVAL)
+            await asyncio.sleep(config.HEARTBEAT_INTERVAL_SECS)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global worker_id
@@ -63,10 +63,10 @@ app = FastAPI(title="ComputeLend Worker", lifespan=lifespan)
 class JobPayload(BaseModel):
     job_id: str
     code: str
-    input_data = {}
-    cpu_limit = 1.0
-    memory_limit_mb = 512
-    timeout_secs = 300
+    input_data: dict = {}
+    cpu_limit: float = 1.0
+    memory_limit_mb: int = 512
+    timeout_secs: int = 300
 
 @app.post("/execute", status_code=202)
 async def execute_job(payload: JobPayload):

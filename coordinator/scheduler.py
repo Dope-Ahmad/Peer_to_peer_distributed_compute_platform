@@ -27,7 +27,7 @@ async def _schedule_pending_job():
         async with conn.transaction():
             job = await conn.fetchrow(
             """
-            SELECT id, cpu_limit, memory_limit_mb, code, timeout_secs
+            SELECT id, cpu_limit, memory_limit_mb, code, timeout_secs, input_data 
             FROM jobs
             WHERE status = 'queued'
             ORDER BY priority ASC, submitted_at ASC
@@ -76,7 +76,7 @@ async def _schedule_pending_job():
     return 1
 
 async def _dispatch_to_worker(job, worker):
-    url = "https://"+worker['ip_address']+":"+worker['port']+"/execute"
+    url = "http://"+worker['ip_address']+":"+str(worker['port'])+"/execute"
     payload = {
         "job_id": str(job['id']),
         "code": job['code'],
@@ -91,5 +91,31 @@ async def _dispatch_to_worker(job, worker):
             response = await client.post(url, json=payload)
             response.raise_for_status()
     except httpx.HTTPError as e:
+        logger.error("Dispatch of job " + str(job['id']) + " failed: " + str(e))
+        await _reque_after_failed_dispach(job["id"], worker['id'])
 
+
+async def _reque_after_failed_dispach(job_id, worker_id):
+    async with get_pool().acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+            """
+            UPDATE jobs
+            SET status = 'queued',
+                worker_id = NULL,
+                retry_count = retry_count + 1
+            WHERE id = $1 AND status = 'dispatched' AND retry_count < max_retries
+            """,
+            job_id
+            )
+            await conn.execute(
+            """
+            UPDATE workers
+            SET status = 'idle'
+            Where id = $1 AND status = 'busy'
+            """,
+                worker_id,
+            )
+
+    logger.info("Requeued job " + str(job_id) + " after failed dispatch")
 

@@ -23,3 +23,9 @@ async def clean_db(test_pool):
     async with test_pool.acquire() as conn:
         await conn.execute("TRUNCATE jobs, workers CASCADE")
         yield conn
+
+@pytest.fixture(autouse=True)
+def _stub_dispatch(monkeypatch):
+    async def _noop(job, worker):
+        return None
+    monkeypatch.setattr("coordinator.scheduler._dispatch_to_worker", _noop)
